@@ -1,0 +1,209 @@
+name: Build Immich ML ARM64 image
+
+on:
+  workflow_dispatch:
+    inputs:
+      immich_version:
+        description: Immich release tag (latest stable release if empty)
+        required: false
+        type: string
+  schedule:
+    - cron: "17 3 * * 1"
+  push:
+    paths:
+      - Dockerfile
+      - build.sh
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: immich-ml-arm64-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  IMAGE_NAME: ghcr.io/alex10000121/immich-ml-spark
+
+jobs:
+  resolve-version:
+    name: Resolve Immich version
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - name: Resolve requested Immich release
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ inputs.immich_version }}
+        run: |
+          if [[ -n "$REQUESTED_VERSION" ]]; then
+            VERSION="$REQUESTED_VERSION"
+          else
+            VERSION="$(curl --fail --silent --show-error \
+              --header 'Accept: application/vnd.github+json' \
+              https://api.github.com/repos/immich-app/immich/releases/latest \
+              | python3 -c 'import json, sys; r = json.load(sys.stdin); assert not r["draft"] and not r["prerelease"], "Latest release is not stable"; print(r["tag_name"])')"
+          fi
+          case "$VERSION" in
+            v[0-9]*) ;;
+            *) echo "Invalid Immich tag: $VERSION" >&2; exit 1 ;;
+          esac
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Resolved Immich version: $VERSION"
+
+      - name: Check whether this release was built
+        id: check
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          BUILD=true
+          if [[ "$EVENT_NAME" == "schedule" ]]; then
+            RESPONSE="$(curl --silent --show-error --write-out $'\n%{http_code}' \
+              --header 'Accept: application/vnd.github+json' \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/users/alex10000121/packages/container/immich-ml-spark/versions?per_page=100")"
+            STATUS="${RESPONSE##*$'\n'}"
+            BODY="${RESPONSE%$'\n'*}"
+            if [[ "$STATUS" == "404" ]]; then
+              echo "No GHCR package exists yet; the first release will be built."
+            elif [[ "$STATUS" != "200" ]]; then
+              echo "Could not query GHCR package versions (HTTP $STATUS):" >&2
+              echo "$BODY" >&2
+              exit 1
+            else
+              COMPARE_STATUS=0
+              python3 -c '
+          import json
+          import re
+          import sys
+
+          requested = sys.argv[1]
+          versions = json.load(sys.stdin)
+          built = []
+          for version in versions:
+              for tag in version.get("metadata", {}).get("container", {}).get("tags", []):
+                  match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag)
+                  if match:
+                      built.append(tuple(map(int, match.groups())))
+          requested_match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", requested)
+          if not requested_match:
+              raise SystemExit(f"Unsupported Immich version format: {requested}")
+          requested_parts = tuple(map(int, requested_match.groups()))
+          latest_built = max(built, default=())
+          if not latest_built or requested_parts > latest_built:
+              sys.exit(2)
+          sys.exit(0)
+          ' "$VERSION" <<< "$BODY" && COMPARE_STATUS=0 || COMPARE_STATUS=$?
+              if [[ "$COMPARE_STATUS" -eq 0 ]]; then
+                echo "Immich $VERSION is not newer than the latest built GHCR tag."
+                BUILD=false
+              elif [[ "$COMPARE_STATUS" -eq 2 ]]; then
+                echo "Immich $VERSION is newer than the latest built GHCR tag; build it."
+              else
+                echo "Could not compare GHCR versions (Python status $COMPARE_STATUS)." >&2
+                exit "$COMPARE_STATUS"
+              fi
+            fi
+          fi
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build, push and smoke-test
+    needs: resolve-version
+    if: needs.resolve-version.outputs.build == 'true'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Check out this repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h
+          docker system df
+          docker system prune --all --force --volumes
+          rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache
+          df -h
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Clone Immich source
+        id: clone
+        env:
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          git clone --depth 1 --branch "$VERSION" \
+            https://github.com/immich-app/immich.git src
+          COMMIT="$(git -C src rev-parse HEAD)"
+          echo "source_commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "Building Immich $VERSION ($COMMIT)"
+
+      - name: Build and push ARM64 image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ needs.resolve-version.outputs.version }}
+            ${{ env.IMAGE_NAME }}:latest
+          build-args: |
+            IMMICH_VERSION=${{ needs.resolve-version.outputs.version }}
+            IMMICH_SOURCE_COMMIT=${{ steps.clone.outputs.source_commit }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Pull the published image for smoke test
+        env:
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          docker pull "$IMAGE_NAME:$VERSION"
+          docker image inspect "$IMAGE_NAME:$VERSION" \
+            --format 'Tested {{.Os}}/{{.Architecture}} image {{.Id}}'
+
+      - name: Start CPU smoke-test container
+        env:
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          CONTAINER="immich-ml-smoke-${{ github.run_id }}"
+          echo "container=$CONTAINER" >> "$GITHUB_ENV"
+          docker run --detach --name "$CONTAINER" \
+            --platform linux/arm64 \
+            --entrypoint python \
+            --env DEVICE=cpu \
+            --env MACHINE_LEARNING_WORKERS=1 \
+            --publish 3003:3003 \
+            "$IMAGE_NAME:$VERSION" \
+            -m immich_ml
+
+      - name: Wait for /ping
+        run: |
+          for attempt in $(seq 1 60); do
+            RESPONSE="$(curl --fail --silent --show-error http://127.0.0.1:3003/ping || true)"
+            if [[ "$RESPONSE" == "pong" ]]; then
+              echo "/ping returned pong"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs "immich-ml-smoke-${{ github.run_id }}"
+          echo "/ping did not return pong" >&2
+          exit 1
+
+      - name: Stop smoke-test container
+        if: always()
+        run: |
+          docker rm --force "immich-ml-smoke-${{ github.run_id }}" || true

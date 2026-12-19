@@ -1,0 +1,31 @@
+services:
+  immich-machine-learning:
+    image: ghcr.io/alex10000121/immich-ml-spark:latest
+    container_name: immich-machine-learning-spark
+    platform: linux/arm64
+    runtime: nvidia
+    restart: unless-stopped
+    ports:
+      - "2284:3003"
+    networks:
+      - ai_network
+    environment:
+      DEVICE: cuda
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      MACHINE_LEARNING_WORKERS: "1"
+      MACHINE_LEARNING_LOG_LEVEL: info
+      MACHINE_LEARNING_CACHE_FOLDER: /cache
+      HF_HOME: /cache/hf-cache
+    volumes:
+      - /opt/docker/immich-ml/cache:/cache
+    healthcheck:
+      test: ["CMD", "python", "/usr/src/healthcheck.py"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+networks:
+  ai_network:
+    external: true
