@@ -1,6 +1,6 @@
 services:
   immich-machine-learning:
-    image: immich-ml-spark:v4.0.0
+    image: ghcr.io/alex10000121/immich-ml-spark:latest
     container_name: immich-machine-learning-spark
     platform: linux/arm64
     runtime: nvidia

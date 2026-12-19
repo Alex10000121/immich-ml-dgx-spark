@@ -13,7 +13,7 @@ gebaut. Der Immich-Anwendungscode wird unverändert aus dem Release-Tag kopiert.
 | CUDA / cuDNN im Basisimage | CUDA 13.0 / cuDNN 9.12 |
 | ONNX Runtime | **onnxruntime-gpu 1.32.0**, offizielles `manylinux_2_34_aarch64`-Wheel |
 | Python | Ubuntu 24.04, Python 3.12 |
-| Image-Tags | `immich-ml-spark:v4.0.0`, `immich-ml-spark:latest` |
+| Image-Tags | `ghcr.io/alex10000121/immich-ml-spark:v4.0.0`, `ghcr.io/alex10000121/immich-ml-spark:latest` |
 
 Die übrigen Python-Pakete werden mit `uv sync --frozen` aus der `uv.lock` des
 Immich-Tags installiert. Nur das CUDA-Extra wird ersetzt: Das offizielle
@@ -38,6 +38,41 @@ Bei einem anderen vorhandenen Tag in `src/` muss dieser Checkout erst
 ausgewichen werden; das Skript löscht ihn nicht automatisch.
 
 Das Image ist etwa 6,6 GB groß. Die Model-Cache liegt in `cache/`.
+
+## Image von GHCR ziehen
+
+Das Workflow **Build Immich ML ARM64 image** baut nativ auf `ubuntu-24.04-arm`
+für `linux/arm64` und pusht nach GHCR. Auf der DGX Spark:
+
+```bash
+docker pull ghcr.io/alex10000121/immich-ml-spark:latest
+# Optional eine konkrete Immich-Version:
+docker pull ghcr.io/alex10000121/immich-ml-spark:v4.0.0
+```
+
+Das Paket muss unter **Settings → Packages → `immich-ml-spark` → Danger Zone →
+Change visibility** auf **Public** stehen. Dann ist `docker pull` ohne Login
+möglich. Der Workflow verwendet nur das automatische `GITHUB_TOKEN`.
+
+Der Workflow kann manuell mit optionalem Immich-Tag gestartet werden. Ohne
+Angabe wird das neueste stabile GitHub-Release verwendet. Ein wöchentlicher
+Schedule vergleicht dieses Release mit den Tags im GHCR-Paket und überspringt
+den Build, wenn die Version bereits veröffentlicht ist. Änderungen an
+`Dockerfile` oder `build.sh` lösen ebenfalls einen Build aus. Der Smoke-Test
+prüft auf dem ARM-Runner mit `DEVICE=cpu`, ob `/ping` `pong` liefert; ein CUDA-
+Test ist dort nicht möglich.
+
+Der CUDA-Test erfolgt auf der Spark selbst:
+
+```bash
+docker run --rm --gpus all ghcr.io/alex10000121/immich-ml-spark:latest \
+  python verify-cuda.py
+```
+
+Zum Update das neue Release in Immich installieren, `docker pull` der
+versionsgebundenen GHCR-Tags ausführen und den Compose-Stack aktualisieren.
+`latest` wird mit jedem erfolgreichen Build ebenfalls aktualisiert. Vor dem
+produktiven Umschalten Provider, Logs, `/ping` und `/predict` testen.
 
 ## Test (Port 2285)
 
@@ -84,7 +119,7 @@ Container nicht verfügbar ist. Ein stiller CPU-Fallback wird so verhindert.
 
 `docker-compose.yml` ist bewusst **nicht deployed**. Sie verwendet:
 
-- Image `immich-ml-spark:v4.0.0`
+- Image `ghcr.io/alex10000121/immich-ml-spark:latest`
 - Port **2284:3003**
 - externes Netzwerk `ai_network`
 - NVIDIA Runtime und `DEVICE=cuda`
@@ -92,8 +127,8 @@ Container nicht verfügbar ist. Ein stiller CPU-Fallback wird so verhindert.
 - `restart: unless-stopped` und Healthcheck
 
 In Portainer das Compose-Feld mit dem Inhalt der Datei einfügen und den Stack
-deployen. Vorher sicherstellen, dass das Image auf dem Host present ist und
-`/opt/docker/immich-ml/cache` existiert. Port 2284 muss auf dem Spark frei sein.
+deployen. Vorher das GHCR-Image auf dem Host ziehen und
+`/opt/docker/immich-ml/cache` anlegen. Port 2284 muss auf dem Spark frei sein.
 
 Anschließend auf dem Immich-Server (UGREEN-NAS) unter
 **Administration → Einstellungen → Machine Learning** die URL setzen:
@@ -114,11 +149,12 @@ Der alte ML-Container soll erst nach erfolgreichem Test entfernt werden.
    ```
 
 2. Server und ML-Version müssen zusammenpassen. Das neue Tag in Immich auf dem
-   Server installieren und `build.sh` mit diesem Tag ausführen.
-3. `docker-compose.yml` auf den neuen Image-Tag umstellen.
+   Server installieren und den Workflow mit diesem Tag starten.
+3. Die GHCR-Tags `:<version>` und `:latest` mit `docker pull` auf dem Spark
+   aktualisieren.
 4. Neuen Stack auf einem freien Testport starten und Provider, Logs, `/ping`
    sowie `/predict` prüfen. Erst danach den produktiven Stack umschalten.
-5. `immich-ml-spark:latest` wird mit jedem Build aktualisiert; für Portainer ist
+5. `latest` wird mit jedem erfolgreichen Build aktualisiert; für Portainer ist
    der versionsgebundene Tag empfohlen.
 
 ## Bekannte Probleme und Hinweise
