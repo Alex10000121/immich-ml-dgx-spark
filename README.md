@@ -2,7 +2,7 @@
 
 [![Build](https://github.com/Alex10000121/immich-ml-dgx-spark/actions/workflows/build.yml/badge.svg)](https://github.com/Alex10000121/immich-ml-dgx-spark/actions/workflows/build.yml)
 ![Plattform](https://img.shields.io/badge/platform-linux%2Farm64-blue)
-![CUDA](https://img.shields.io/badge/CUDA-13.0-76b900)
+![CUDA](https://img.shields.io/badge/CUDA-13-76b900)
 
 GPU-beschleunigtes **Immich Machine Learning** für die **NVIDIA DGX Spark**
 (GB10, Blackwell, Compute Capability 12.1, ARM64, CUDA 13). Das offizielle
@@ -16,7 +16,7 @@ nur die ONNX-Runtime-Komponente aus.
 ## Inhalt
 
 - [Features](#features)
-- [Versionen](#versionen)
+- [Komponenten](#komponenten)
 - [Schnellstart](#schnellstart)
 - [Konfiguration](#konfiguration)
 - [Verifikation](#verifikation)
@@ -29,7 +29,7 @@ nur die ONNX-Runtime-Komponente aus.
 ## Features
 
 - Native **linux/arm64**-Builds mit CUDA 13 und cuDNN 9
-- **ONNX Runtime GPU 1.32.0** (offizielles aarch64-Wheel, kein Source-Build)
+- **ONNX Runtime GPU** als offizielles aarch64-Wheel, kein Source-Build
 - Immich-Code und Python-Abhängigkeiten stammen unverändert aus dem Release-Tag
   (`uv sync --frozen` mit der `uv.lock` des Tags)
 - **Kein stiller CPU-Fallback:** Der Container bricht beim Start ab, wenn der
@@ -37,35 +37,45 @@ nur die ONNX-Runtime-Komponente aus.
 - Build und Veröffentlichung nach GHCR per GitHub Actions auf einem nativen
   ARM-Runner
 
-## Versionen
+## Komponenten
 
-| Komponente | Version |
+| Komponente | Quelle |
 |---|---|
-| Immich | **v4.0.0** (Commit `5442733f593aea9b5e826e476fc23ec2e21408da`) |
-| Basisimage | `nvidia/cuda:13.0.0-cudnn-runtime-ubuntu24.04` (ARM64) |
-| CUDA / cuDNN | 13.0 / 9.12 |
-| ONNX Runtime | `onnxruntime-gpu` **1.32.0** (`manylinux_2_34_aarch64`) |
+| Immich-Code | Release-Tag von [immich-app/immich](https://github.com/immich-app/immich), beim Build geklont |
+| Basisimage | `nvidia/cuda:13.x-cudnn-runtime-ubuntu24.04` (ARM64), siehe `Dockerfile` |
+| ONNX Runtime | `onnxruntime-gpu`, in der `Dockerfile` festgelegt (aarch64-Wheel) |
 | Python | 3.12 (Ubuntu 24.04) |
-| Image | `ghcr.io/alex10000121/immich-ml-spark` (Tags `:v4.0.0`, `:latest`) |
+| Image | `ghcr.io/alex10000121/immich-ml-spark` mit den Tags `:<VERSION>` und `:latest` |
 
-Das offizielle Immich-v4.0.0-Image verwendet ORT 1.27 mit CUDA 12.2 und
-GPU-Wheels nur für x86_64. Dieses Projekt ersetzt ausschliesslich das
-CUDA-Extra durch ORT 1.32.0 für ARM64.
+Das offizielle Immich-Image verwendet CUDA 12 und GPU-Wheels nur für x86_64.
+Dieses Projekt ersetzt ausschliesslich das CUDA-Extra der Abhängigkeiten durch
+die ARM64-Variante von ONNX Runtime.
+
+Version eines Images anzeigen:
+
+```bash
+docker run --rm --entrypoint printenv \
+  ghcr.io/alex10000121/immich-ml-spark:latest IMMICH_SOURCE_REF IMMICH_SOURCE_COMMIT
+
+docker run --rm --entrypoint python \
+  ghcr.io/alex10000121/immich-ml-spark:latest \
+  -c "import onnxruntime as o; print(o.__version__)"
+```
 
 ## Schnellstart
 
-Voraussetzungen auf der Spark: Docker mit NVIDIA Container Toolkit, ein
-externes Docker-Netzwerk `ai_network` (oder Anpassung der Compose-Datei).
+Voraussetzungen auf der Spark: Docker mit NVIDIA Container Toolkit.
 
 ```bash
-docker pull ghcr.io/alex10000121/immich-ml-spark:v4.0.0
+docker pull ghcr.io/alex10000121/immich-ml-spark:<VERSION>
 mkdir -p /opt/docker/immich-ml/cache
 ```
 
-Danach den Stack aus `docker-compose.yml` starten (direkt oder über Portainer):
+`<VERSION>` ist das Immich-Release des Servers, zum Beispiel `v4.0.0`. Danach
+den Stack aus `docker-compose.yml` starten, direkt oder über Portainer:
 
 ```bash
-docker compose up -d
+IMMICH_ML_VERSION=<VERSION> docker compose up -d
 ```
 
 Auf dem Immich-Server unter **Administration → Einstellungen → Machine
@@ -80,41 +90,28 @@ http://<IP-der-DGX-Spark>:3003
 
 ## Konfiguration
 
-Auszug aus `docker-compose.yml`:
+Die Konfiguration steckt in [`docker-compose.yml`](docker-compose.yml) und lässt
+sich über Umgebungsvariablen anpassen (in Portainer unter *Environment
+variables*):
 
-```yaml
-services:
-  immich-machine-learning:
-    image: ghcr.io/alex10000121/immich-ml-spark:v4.0.0
-    container_name: immich-machine-learning-spark
-    platform: linux/arm64
-    runtime: nvidia
-    restart: unless-stopped
-    ports:
-      - "3003:3003"
-    networks:
-      - ai_network
-    environment:
-      DEVICE: cuda
-      NVIDIA_VISIBLE_DEVICES: all
-      NVIDIA_DRIVER_CAPABILITIES: compute,utility
-      MACHINE_LEARNING_WORKERS: "1"
-      MACHINE_LEARNING_LOG_LEVEL: info
-      MACHINE_LEARNING_CACHE_FOLDER: /cache
-      HF_HOME: /cache/hf-cache
-    volumes:
-      - /opt/docker/immich-ml/cache:/cache
-```
+| Variable | Bedeutung | Standard |
+|---|---|---|
+| `IMMICH_ML_VERSION` | Image-Tag, muss zur Version des Immich-Servers passen | siehe Compose-Datei |
+| `IMMICH_ML_PORT` | Host-Port, intern läuft der Dienst auf `3003` | `3003` |
+| `IMMICH_ML_CACHE` | Host-Pfad des Modell-Caches, muss schreibbar sein | `/opt/docker/immich-ml/cache` |
+| `HF_TOKEN` | Optional, höhere Rate-Limits beim Modell-Download von Hugging Face | leer |
 
-| Einstellung | Bedeutung |
-|---|---|
-| Port `3003` | Standardport des Immich-ML-Dienstes |
-| `/cache` | Persistenter Modell-Cache, muss schreibbar sein |
-| `HF_TOKEN` (optional) | Höhere Rate-Limits beim Modell-Download von Hugging Face |
-| Image-Tag | Für den Dauerbetrieb eine feste Version statt `:latest` verwenden |
+Weitere Hinweise:
 
-Läuft bereits ein anderer ML-Container auf Port 3003, wird für einen
-Parallelbetrieb ein anderer Host-Port verwendet, zum Beispiel `"3004:3003"`.
+- Das Image läuft mit `DEVICE=cuda` und dem NVIDIA-Runtime. Ein Docker-Netzwerk
+  ausserhalb des Stacks ist nicht nötig, der Immich-Server erreicht den Dienst
+  über die IP der Spark und den veröffentlichten Port.
+- `MACHINE_LEARNING_MODEL_TTL=0` hält die Modelle dauerhaft im GPU-Speicher.
+  Wird der Speicher knapp, die Zeile entfernen (Standard: Entladen nach 300 s
+  Leerlauf).
+- Für den Dauerbetrieb eine feste Version statt `:latest` verwenden.
+- Läuft auf dem Standardport schon ein anderer ML-Container, `IMMICH_ML_PORT`
+  auf einen freien Wert setzen, zum Beispiel `3004`.
 
 ## Verifikation
 
@@ -143,14 +140,13 @@ docker run --rm --gpus all --entrypoint python \
   ghcr.io/alex10000121/immich-ml-spark:latest /usr/src/verify-cuda.py
 ```
 
-Messergebnisse der Referenzumgebung (2026-12-19, ViT-B-32__openai):
+Referenzmessung (Release v4.0.0, 2026-12-19, Modell `ViT-B-32__openai`):
 
 | Test | Ergebnis |
 |---|---|
 | `GET /ping` | 200 `pong` |
 | Provider | `CUDAExecutionProvider`, `CPUExecutionProvider` |
 | CLIP-Text und -Bild `/predict` | HTTP 200, 512 finite Embedding-Werte |
-| ONNX-Add-Inferenz | CUDA-Session, Ergebnis `[4.0, 6.0]` |
 | GPU-Speicher (Container) | ca. 330 bis 380 MiB |
 | GPU-Last bei erster Inferenz | bis 96 % |
 
@@ -160,7 +156,7 @@ Voraussetzung: Docker mit Zugriff auf den Docker-Daemon, Internetzugang.
 
 ```bash
 ./build.sh              # neueste stabile Immich-Release
-./build.sh v4.0.0       # bestimmte Version
+./build.sh <VERSION>    # bestimmte Version, zum Beispiel v4.0.0
 ```
 
 `build.sh` klont den Immich-Quellcode nach `src/` (am gewählten Tag), prüft auf
@@ -185,9 +181,9 @@ baut nativ auf `ubuntu-24.04-arm` und veröffentlicht nach GHCR:
   auf dem Default-Branch)
 - **Bei Änderungen** an `Dockerfile`, `build.sh` oder dem Workflow selbst
 
-Der Smoke-Test auf dem Runner prüft mit `DEVICE=cpu`, ob `/ping` `pong`
-liefert. Der CUDA-Test ist dort mangels GPU nicht möglich und erfolgt auf der
-Spark (siehe [Verifikation](#verifikation)).
+Der Smoke-Test auf dem Runner prüft, ob der CUDA-Provider im Image eingetragen
+ist. Der Test mit echter GPU ist dort nicht möglich und erfolgt auf der Spark
+(siehe [Verifikation](#verifikation)).
 
 ## Update auf ein neues Immich-Release
 
@@ -200,8 +196,8 @@ Spark (siehe [Verifikation](#verifikation)).
 
 2. Workflow für diesen Tag laufen lassen (oder den nächsten Zeitplan abwarten)
    und auf einen grünen Lauf warten.
-3. Neues Image auf der Spark ziehen, in der Compose-Datei den Tag anpassen und
-   den Stack neu deployen.
+3. `IMMICH_ML_VERSION` auf die neue Version setzen und den Stack mit neuem
+   Image deployen (in Portainer: *Pull and redeploy*).
 4. Log, Provider, `/ping` und einen Smart-Search-Job prüfen.
 5. **Danach** den Immich-Server auf dieselbe Version aktualisieren. Server und
    ML-Dienst sollen immer dieselbe Version haben.
@@ -210,15 +206,14 @@ Spark (siehe [Verifikation](#verifikation)).
 
 - **Nur getestet auf ARM64 mit CUDA 13:** Nicht vorgesehen sind AMD64, Jetson
   (L4T), ältere Treiber und CUDA 12.
-- **Meldung `No registered plugin EP device found`:** Sie wird von ORT 1.32
-  ausgegeben. Die folgenden Sessions verwenden nachweislich den
-  `CUDAExecutionProvider`, es handelt sich nicht um einen CPU-Fallback.
+- **Meldung `No registered plugin EP device found`:** Sie wird von neueren
+  ONNX-Runtime-Versionen ausgegeben. Die folgenden Sessions verwenden
+  nachweislich den `CUDAExecutionProvider`, es handelt sich nicht um einen
+  CPU-Fallback.
 - **Memcpy-Hinweis:** ORT fügt bei einigen Graphen Kopier-Knoten zwischen CPU
   und GPU ein. Das kann die Leistung geringfügig beeinflussen.
 - **Erster Modell-Download:** Modelle werden beim ersten Request von Hugging
   Face geladen. Der Cache muss dauerhaft und schreibbar sein.
-- **Modell-Entladung:** Modelle werden nach einer Leerlaufzeit (Standard 300 s)
-  aus dem Speicher entfernt und beim nächsten Job neu geladen.
 - **`nvidia-smi` im Leerlauf:** Die Auslastung kann kurzzeitig 0 % anzeigen.
   Speicherbelegung und Provider-Nachweis sind zusammen zu bewerten.
 - **Keine TensorRT-RTX-Optimierung:** Sie ist im Immich-CUDA-Extra nur für
@@ -226,8 +221,8 @@ Spark (siehe [Verifikation](#verifikation)).
 
 ## Quellen
 
-- [Immich v4.0.0](https://github.com/immich-app/immich/releases/tag/v4.0.0)
+- [Immich Releases](https://github.com/immich-app/immich/releases)
 - [Immich: ARM64-CUDA-Diskussion](https://github.com/immich-app/immich/discussions/10647)
 - [NVIDIA-Forum: Immich auf DGX Spark / GB10](https://forums.developer.nvidia.com/t/immich-picture-library-alternative-to-google-photos-icloud-photos/366957)
-- [ONNX Runtime 1.32.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0)
-- [PyPI: onnxruntime-gpu 1.32.0](https://pypi.org/project/onnxruntime-gpu/1.32.0/#files)
+- [ONNX Runtime Releases](https://github.com/microsoft/onnxruntime/releases)
+- [PyPI: onnxruntime-gpu](https://pypi.org/project/onnxruntime-gpu/)
